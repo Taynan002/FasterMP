@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
@@ -723,6 +723,24 @@ fn ambient(m: &Mod, g: Guid, player: Guid) -> bool {
         && !made_by_a_script(m, g)
 }
 
+/// People the scans left out, counted each time one is seen: a mission's,
+/// another script's, and anyone in a vehicle. Story mode's streets hold
+/// script people free roam doesn't; `npcs` shows how many.
+static SKIPPED: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+fn note_skipped(m: &Mod, g: Guid) {
+    let i = if is(m, n::IS_ENTITY_A_MISSION_ENTITY, g) {
+        0
+    } else if made_by_a_script(m, g) {
+        1
+    } else if game::in_any_vehicle(m, g).unwrap_or(false) {
+        2
+    } else {
+        return;
+    };
+    SKIPPED[i].fetch_add(1, Ordering::Relaxed);
+}
+
 /// A ped a script made (a mod menu's, to switch its player into) before that
 /// script has claimed it: removed then, the switch failed. The game's crowd
 /// reads 4 or 6 here, the player 7, a script's ped 8 (checked live).
@@ -1249,6 +1267,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let mut candidates = Vec::new();
     for g in crate::low_fps::span("npc_scan", || people_around(m, here, turn)) {
         if !ambient(m, g, player) {
+            note_skipped(m, g);
             continue;
         }
         let Some(c) = game::coords(m, g) else { continue };
@@ -1655,6 +1674,11 @@ pub fn report(view: Option<&View>) -> String {
             s.shared,
             s.cleared,
             s.taken
+        );
+        let skipped = SKIPPED.each_ref().map(|c| c.load(Ordering::Relaxed));
+        let line = format!(
+            "{line}; left out when seen: {} mission, {} script, {} in vehicles",
+            skipped[0], skipped[1], skipped[2]
         );
         let near: Vec<String> = s.mine.iter().take(8).map(|(id, x)| format!("{id}: {}", x.guid)).collect();
         if near.is_empty() { line } else { format!("{line}\n{}", near.join("\n")) }
