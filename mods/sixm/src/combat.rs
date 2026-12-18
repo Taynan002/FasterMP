@@ -2532,18 +2532,25 @@ fn apply_world_inner(m: &Mod, client: Option<&Client>, view: &View, resetting: b
     if !world::screen_faded_in(m) {
         return;
     }
-    // The story has its own AI, police, clock and weather.
+    // The story has its own AI, police, clock and weather; near another
+    // player, the server's hour and weather (`story_clock`).
     if crate::story::active(m) {
         release_clear_hold(m);
+        let follow = crate::story_clock::tick(m, view);
         let release = {
             let mut c = combat();
             c.applied = None;
             c.wanted.clear_blocked(false);
             c.ped_kills.observe_blocked();
-            c.weather.release()
+            follow.is_none() && c.weather.release()
         };
         if release {
             world::set_weather(m, 0);
+        }
+        if let Some(w) = follow {
+            let mut weather = combat().weather;
+            weather.apply(m, w, view.weather_clock_offset_ms);
+            combat().weather = weather;
         }
         restore_wanted(m);
         return;

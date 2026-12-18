@@ -24,6 +24,7 @@ mod own_models;
 
 mod anim;
 mod car_keys;
+mod story_clock;
 mod car_lights;
 mod entry_hook;
 mod game_home;
@@ -952,6 +953,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "ghosts" => Ok(npcs::set_ghosts(w.next() != Some("off"))),
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
         "storyworld" => Ok(npcs::set_story_world(w.next() != Some("off"))),
+        "storyclock" => Ok(story_clock::set(w.next() != Some("off"))),
         "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
         "copprobe" => npcs::cop_probe(m, w.next()),
