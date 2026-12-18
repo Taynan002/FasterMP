@@ -781,6 +781,55 @@ fn note_skipped(m: &Mod, g: Guid) {
     SKIPPED[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// One look at the people near the player, alone or with others, in any
+/// mode: how many on foot carry the mission flag, by population type, how
+/// many don't, and how many the street sync would take. The counters in
+/// `npcs` only move while another player is near; this works alone.
+pub fn survey(m: &Mod) -> String {
+    let Some(player) = game::player_ped(m) else { return "survey: no player yet".to_owned() };
+    let Some(here) = game::coords(m, player) else { return "survey: no position yet".to_owned() };
+    let mut seen: Vec<Guid> = Vec::new();
+    for k in 0..3u8 {
+        for g in people_around(m, here, f32::from(k) / 3.0) {
+            if !seen.contains(&g) {
+                seen.push(g);
+            }
+        }
+    }
+    let (mut flagged, mut plain, mut riding, mut taken) = ([0u32; 10], [0u32; 10], 0u32, 0u32);
+    for &g in &seen {
+        if g == player || puppets::is_puppet(g) || !world::exists(m, g) {
+            continue;
+        }
+        if game::in_any_vehicle(m, g).unwrap_or(false) {
+            riding += 1;
+            continue;
+        }
+        let t = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+        let slot = t.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < 9).unwrap_or(9);
+        if is(m, n::IS_ENTITY_A_MISSION_ENTITY, g) {
+            flagged[slot] += 1;
+        } else {
+            plain[slot] += 1;
+        }
+        if ambient(m, g, player) {
+            taken += 1;
+        }
+    }
+    let list = |c: &[u32; 10]| {
+        let v: Vec<String> = c.iter().enumerate().filter(|&(_, &k)| k > 0)
+            .map(|(t, k)| if t < 9 { format!("type {t}: {k}") } else { format!("unread: {k}") }).collect();
+        if v.is_empty() { "none".to_owned() } else { v.join(", ") }
+    };
+    format!(
+        "survey ({}): {} people near; on foot with the mission flag: {}; on foot without it: {}; in vehicles: {riding}; the street sync would take {taken}",
+        if crate::story::active(m) { "story mode" } else if crate::story::free(m) { "free roam" } else { "mode unknown" },
+        seen.len().saturating_sub(1),
+        list(&flagged),
+        list(&plain),
+    )
+}
+
 /// A ped a script made (a mod menu's, to switch its player into) before that
 /// script has claimed it: removed then, the switch failed. The game's crowd
 /// reads 4 or 6 here, the player 7, a script's ped 8 (checked live).

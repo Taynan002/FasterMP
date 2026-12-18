@@ -947,6 +947,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "slowtime" => slow_time::command(m),
         "crashcam" => crash_cam::command(m),
         "npcs" => Ok(npcs::report(net::view().as_deref())),
+        "survey" => Ok(npcs::survey(m)),
         "traffic" => Ok(npcs::traffic_report(m)),
         "ghosts" => Ok(npcs::set_ghosts(w.next() != Some("off"))),
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
