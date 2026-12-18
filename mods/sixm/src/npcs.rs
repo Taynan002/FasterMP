@@ -718,9 +718,41 @@ fn ambient(m: &Mod, g: Guid, player: Guid) -> bool {
         && !crate::is_ours(g)
         && !is_shared(g)
         && world::exists(m, g)
-        && !is(m, n::IS_ENTITY_A_MISSION_ENTITY, g)
+        && (!is(m, n::IS_ENTITY_A_MISSION_ENTITY, g) || story_street_person(m, g))
         && !game::in_any_vehicle(m, g).unwrap_or(true)
         && !made_by_a_script(m, g)
+}
+
+/// Story mode marks most of its street people as mission entities (the
+/// first two-player test: 292 sightings left out as a mission's, none as a
+/// script's), though their population type is the crowd's. With the story
+/// world on, those count as street life. A script's own people (type 8,
+/// such as a mission's) and anyone whose type can't be read stay out.
+fn story_street_person(m: &Mod, g: Guid) -> bool {
+    let crowd = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+    let ok = story_street(IN_STORY.load(Ordering::Relaxed), STORY_WORLD.load(Ordering::Relaxed), crowd);
+    if ok {
+        STORY_TAKEN.fetch_add(1, Ordering::Relaxed);
+    }
+    ok
+}
+
+fn story_street(in_story: bool, story_world: bool, population: Option<i32>) -> bool {
+    in_story && story_world && population.is_some_and(|t| t < 7)
+}
+
+/// Story people let in by [`story_street_person`], counted each time seen.
+static STORY_TAKEN: AtomicU32 = AtomicU32::new(0);
+
+#[test]
+fn story_street_people_are_the_crowd_only() {
+    assert!(story_street(true, true, Some(4)));
+    assert!(story_street(true, true, Some(6)));
+    assert!(!story_street(true, true, Some(7)), "a player");
+    assert!(!story_street(true, true, Some(8)), "a script's, such as a mission's");
+    assert!(!story_street(true, true, None), "unread stays out");
+    assert!(!story_street(false, true, Some(4)), "free roam keeps the old rule");
+    assert!(!story_street(true, false, Some(4)), "storyworld off keeps the old rule");
 }
 
 /// People the scans left out, counted each time one is seen: a mission's,
@@ -1677,8 +1709,8 @@ pub fn report(view: Option<&View>) -> String {
         );
         let skipped = SKIPPED.each_ref().map(|c| c.load(Ordering::Relaxed));
         let line = format!(
-            "{line}; left out when seen: {} mission, {} script, {} in vehicles",
-            skipped[0], skipped[1], skipped[2]
+            "{line}; left out when seen: {} mission, {} script, {} in vehicles; story street people let in when seen: {}",
+            skipped[0], skipped[1], skipped[2], STORY_TAKEN.load(Ordering::Relaxed)
         );
         let near: Vec<String> = s.mine.iter().take(8).map(|(id, x)| format!("{id}: {}", x.guid)).collect();
         if near.is_empty() { line } else { format!("{line}\n{}", near.join("\n")) }
