@@ -1273,7 +1273,7 @@ pub fn tick(m: &Mod) {
         crate::story::suppress_shops(m, empty_part(&view_now, larp_net::proto::EmptyParts::BLOCK_SHOPS));
         crate::gestures::tick(m, client, &view_now, &events);
         // Even a teleport or a missing body can skip the later NPC tick.
-        if view_now.id.is_none() || !crate::story::free(m) { npcs::stock_tick(m); }
+        if view_now.id.is_none() || !npcs::shares_world(m) { npcs::stock_tick(m); }
         crate::scene::tick(m, client);
         for line in crate::stats::take() {
             client.emit("sixm:stats", vec![line.into()]);
@@ -1699,7 +1699,7 @@ pub fn tick(m: &Mod) {
     pvp_frame(m, &view, body, action, aimed);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {
-        if !crate::story::active(m) {
+        if !crate::story::active(m) || npcs::shares_world(m) {
             hits.extend(crate::timed(m, "net/npc_clones", || puppets::tick_npcs(m, &view)));
         }
         if combat::still_alive(m, body) {

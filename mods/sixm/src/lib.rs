@@ -950,6 +950,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "traffic" => Ok(npcs::traffic_report(m)),
         "ghosts" => Ok(npcs::set_ghosts(w.next() != Some("off"))),
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
+        "storyworld" => Ok(npcs::set_story_world(w.next() != Some("off"))),
         "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
         "copprobe" => npcs::cop_probe(m, w.next()),

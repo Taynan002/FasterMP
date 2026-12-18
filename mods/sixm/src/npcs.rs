@@ -124,7 +124,48 @@ pub fn set_traffic(on: bool) {
 }
 
 fn traffic() -> bool {
-    TRAFFIC.load(Ordering::Relaxed)
+    TRAFFIC.load(Ordering::Relaxed) && !IN_STORY.load(Ordering::Relaxed)
+}
+
+/// Story mode shares the people on the street too, so players at different
+/// points of their own stories still walk one crowd. Traffic stays each
+/// game's own there: story mode only ever keeps cars it can prove are a
+/// player's (`direct_car`), so a shared traffic car would be refused. Mission
+/// and script people stay each game's own as well (see [`ambient`]).
+static STORY_WORLD: AtomicBool = AtomicBool::new(true);
+/// Whether this game was in story mode at its last NPC tick.
+static IN_STORY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_story_world(on: bool) -> String {
+    STORY_WORLD.store(on, Ordering::Relaxed);
+    format!("story mode shares the people on the street: {on}")
+}
+
+/// Whether this game shares and shows the street life now: in free roam, or
+/// in story mode while [`STORY_WORLD`] is on.
+pub(crate) fn shares_world(m: &Mod) -> bool {
+    shares_in(crate::story::free(m), crate::story::active(m), STORY_WORLD.load(Ordering::Relaxed))
+}
+
+fn shares_in(free: bool, story: bool, story_world: bool) -> bool {
+    free || (story && story_world)
+}
+
+/// Story mode keeps the game's own amounts, less the people another game
+/// brings while we follow its crowd.
+fn story_caps(foot: bool) -> Caps {
+    (STOCK.0, if foot { 0.0 } else { STOCK.1 })
+}
+
+#[test]
+fn story_mode_shares_people_only_when_asked() {
+    assert!(shares_in(true, false, false), "free roam always shares");
+    assert!(shares_in(true, false, true));
+    assert!(shares_in(false, true, true));
+    assert!(!shares_in(false, true, false), "story mode with it off keeps its own");
+    assert!(!shares_in(false, false, true), "an unknown mode shares nothing");
+    assert_eq!(story_caps(false), STOCK);
+    assert_eq!(story_caps(true), (STOCK.0, 0.0), "traffic stays the game's own");
 }
 
 /// The shared NPCs this game runs: object id and ped, the living ones.
@@ -941,15 +982,18 @@ fn moving_scan_keeps_the_original_boundary() {
 
 /// Every tick while connected.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
-    if !crate::story::free(m) { return; }
-    hold_cops(m, street_cops(view.world_now()));
+    let free = crate::story::free(m);
+    IN_STORY.store(!free, Ordering::Relaxed);
+    if !shares_world(m) { return; }
+    // Story mode keeps the game's own police.
+    hold_cops(m, !free || street_cops(view.world_now()));
     let Some(me) = view.id else { return };
     if !world::screen_faded_in(m) {
         return;
     }
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
-    if !street_cops(view.world_now()) {
+    if free && !street_cops(view.world_now()) {
         sweep_cops(m, player);
     }
     keep_player_group(m, player);
@@ -977,7 +1021,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     });
     let source = local_source(me, here, local, pose);
     let assigned = remote.filter(|_| {
-        clearing() && !crate::story::active(m) && view.world_now().is_some_and(|w| w.ambient)
+        clearing() && view.world_now().is_some_and(|w| w.ambient)
     });
     let source_pose = pose.filter(|(at, _)| local.is_none() || (here.z - at.z).abs() < 6.0);
     let sample = source_pose.map(|(at, age)| (here.distance(at), age));
@@ -991,6 +1035,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let foot = s.coverage.as_ref().is_some_and(|c| c.usable(now, here, leader) && c.foot(now));
         (s.vehicle_source, old_source, foot)
     });
+    // Story mode follows another game's people, never its traffic.
+    let traffic_source = traffic_source.filter(|_| free);
     // With copies waiting for room, the gap they leave is not the game's to
     // fill: its own people would take that room.
     let short = leader.is_some() && crate::crashfix::people_short();
@@ -1002,8 +1048,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
-    hold_population(m, population_caps(true, view.world_now().map(crate::race::locked),
-        lanes[MOVING] || lanes[PARKED], lanes[FOOT]), false);
+    let caps = if free {
+        population_caps(true, view.world_now().map(crate::race::locked), lanes[MOVING] || lanes[PARKED], lanes[FOOT])
+    } else {
+        story_caps(lanes[FOOT])
+    };
+    hold_population(m, caps, false);
 
     // Our objects: shares answered, NPCs handed to us, and what went.
     let ours: Vec<(u32, u32)> = view.objects.values().filter(|o| o.kind == ObjectKind::Ped && o.owner == me).map(|o| (o.id, o.tag)).collect();
@@ -1184,8 +1234,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // Clear only inside the actual overlap, not on a separate road or deck.
     let shared_vehicle_spot = |at| new_lanes[MOVING]
         && vehicle_leader_at.is_some_and(|p| in_authoritative_vehicle_scope(here, p, at));
-    crate::parked::scan(m, client, view, together, quiet, &ours_at, &seen_by_others,
-        &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT), &shared_vehicle_spot);
+    // Parked cars stay each game's own in story mode, like its traffic.
+    if free {
+        crate::parked::scan(m, client, view, together, quiet, &ours_at, &seen_by_others,
+            &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT), &shared_vehicle_spot);
+    }
     if !together {
         return;
     }
