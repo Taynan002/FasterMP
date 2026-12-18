@@ -760,8 +760,16 @@ fn story_street_people_are_the_crowd_only() {
 /// script people free roam doesn't; `npcs` shows how many.
 static SKIPPED: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
+/// The population type of each mission entity left out, by sighting: 0
+/// to 8, then anything else or unread. Says what story mode's street people
+/// are before any of them is let in by type.
+static MISSION_TYPES: [AtomicU32; 10] = [const { AtomicU32::new(0) }; 10];
+
 fn note_skipped(m: &Mod, g: Guid) {
     let i = if is(m, n::IS_ENTITY_A_MISSION_ENTITY, g) {
+        let t = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+        let slot = t.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < 9).unwrap_or(9);
+        MISSION_TYPES[slot].fetch_add(1, Ordering::Relaxed);
         0
     } else if made_by_a_script(m, g) {
         1
@@ -1712,6 +1720,12 @@ pub fn report(view: Option<&View>) -> String {
             "{line}; left out when seen: {} mission, {} script, {} in vehicles; story street people let in when seen: {}",
             skipped[0], skipped[1], skipped[2], STORY_TAKEN.load(Ordering::Relaxed)
         );
+        let types: Vec<String> = MISSION_TYPES.iter().enumerate()
+            .map(|(t, c)| (t, c.load(Ordering::Relaxed)))
+            .filter(|&(_, c)| c > 0)
+            .map(|(t, c)| if t < 9 { format!("type {t}: {c}") } else { format!("other or unread: {c}") })
+            .collect();
+        let line = if types.is_empty() { line } else { format!("{line}; mission entities left out by population type: {}", types.join(", ")) };
         let near: Vec<String> = s.mine.iter().take(8).map(|(id, x)| format!("{id}: {}", x.guid)).collect();
         if near.is_empty() { line } else { format!("{line}\n{}", near.join("\n")) }
     })
