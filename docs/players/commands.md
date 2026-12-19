@@ -163,6 +163,8 @@ commands you don't understand.
 | `storyworld` | `[off]` | In story mode, share the people on the street with the other story players near you, so you walk one crowd. Traffic, parked cars and mission people stay your own. Off by default: almost all of story mode's street people belong to the game's scripts and are never shared, so it shares few. |
 | `survey` | | One look at the people around you, in any mode and alone: how many on foot carry the game's mission flag, by population type, and how many the street sync would share. For finding out what story mode's crowd is. |
 | `storyclock` | `[off]` | In story mode, take the server's hour and weather while another player is within about 200 m and you're not in a cutscene, so you see the same sky. If the game moves its own clock (a mission, sleeping), it keeps its own for ten minutes. `off` keeps your own hour and weather. On by default. |
+| `mark` | `[words]` | Writes a mark into `sixm-scripts.log` (in `%LOCALAPPDATA%\larp\logs`), such as at the start and end of a mission. In story mode that log also lists every game script as it starts and ends, to learn which scripts are a mission's. `marca` does the same. |
+| `marca` | `[words]` | The same as `mark`. |
 | `peds` | none | Inspect pedestrian handling. |
 | `riders` | none | Inspect NPC riders. |
 | `boats` | none | Show boat diagnostics. |

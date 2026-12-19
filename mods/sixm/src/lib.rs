@@ -25,6 +25,7 @@ mod own_models;
 mod anim;
 mod car_keys;
 mod story_clock;
+mod script_trace;
 mod car_lights;
 mod entry_hook;
 mod game_home;
@@ -441,6 +442,7 @@ fn main(m: Mod, provider: *const ()) {
             ticker.log(&note);
         }
         story::tick(&ticker);
+        script_trace::tick(&ticker);
         protect_story(&ticker);
         #[cfg(windows)]
         own_models::tick(&ticker);
@@ -954,6 +956,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
         "storyworld" => Ok(npcs::set_story_world(w.next() != Some("off"))),
         "storyclock" => Ok(story_clock::set(w.next() != Some("off"))),
+        "mark" | "marca" => Ok(script_trace::mark(&w.collect::<Vec<_>>().join(" "))),
         "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
         "copprobe" => npcs::cop_probe(m, w.next()),
