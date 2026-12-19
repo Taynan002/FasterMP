@@ -302,6 +302,41 @@ const RETASK: Duration = Duration::from_millis(1000);
 /// How near (m) a vehicle must be to the player's place for their puppet to
 /// get in, and how far it may drift once in (or when it is theirs).
 const RIDE_NEAR: f32 = 8.0;
+/// Story mode: copies a player left that had to go while someone still sat
+/// in them (another player took the parked car). They go once they stand
+/// empty: retiring one sooner would take the car from under its rider.
+static LEFT_OCCUPIED: Mutex<Vec<Guid>> = Mutex::new(Vec::new());
+
+/// Retires the copy a player left, now or once nobody sits in it.
+fn retire_left_car(m: &Mod, car: Guid) {
+    if crate::vehicle_looks::seats_empty(m, car) == Some(true) {
+        retire_car(m, car);
+    } else {
+        crate::stats::event("ev=story_car_left phase=waits_for_rider".to_string());
+        LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()).push(car);
+    }
+}
+
+/// Each network tick: the left copies that waited for their rider.
+pub(crate) fn retire_left_cars(m: &Mod) {
+    static LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { return; }
+        *looked = Some(Instant::now());
+    }
+    let waiting = std::mem::take(&mut *LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut kept = Vec::new();
+    for car in waiting {
+        match (world::existence(m, car), crate::vehicle_looks::seats_empty(m, car)) {
+            (Some(false), _) => {}
+            (Some(true), Some(true)) => retire_car(m, car),
+            _ => kept.push(car),
+        }
+    }
+    LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+}
+
 /// Story mode: a copy its driver left is used again when they drive the same
 /// model within this of it (m); further, it is another car.
 const PARKED_REUSE: f32 = 15.0;
@@ -2266,7 +2301,8 @@ fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
     }
     if let Some(g) = p.vehicle.guid() && (crate::story::free(m) || story_car(m,g)) {
         p.lights.stop_horn_and_reset(m, g);
-        retire_car(m, g);
+        // The copy they had got out of may have a rider of ours by now.
+        if p.parked == Some(g) { retire_left_car(m, g); } else { retire_car(m, g); }
     }
 }
 
@@ -5106,7 +5142,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             crate::story_car_left::forget(player);
             if p.vehicle.guid() == Some(kept) && game::coords(m, kept).is_none_or(|c| c.distance(target) > PARKED_REUSE) {
                 crate::stats::event(format!("ev=story_car_left phase=replaced model={:016x}", s.vehicle));
-                retire_car(m, kept);
+                retire_left_car(m, kept);
                 p.vehicle = Slot::None;
             }
         }
@@ -5175,7 +5211,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                 let _ = crate::story_car_looks::fit(m, player, veh, model, &mut p.story_looks);
                 if crate::story_car_left::place(m, player, veh, model) {
                     crate::stats::event("ev=story_car_left phase=gone".to_string());
-                    retire_car(m, veh);
+                    retire_left_car(m, veh);
                     p.vehicle = Slot::None;
                     p.parked = None;
                 }

@@ -1723,6 +1723,7 @@ pub fn tick(m: &Mod) {
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
         crate::story_car_looks::tick(m, client);
         crate::story_car_left::tick(m, client);
+        puppets::retire_left_cars(m);
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
         crate::timed(m, "net/server_radio", || crate::server_radio::tick(m, client, &view));
         crate::timed(m, "net/sounds", || crate::stream_sounds::tick(m));

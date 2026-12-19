@@ -6,6 +6,11 @@
 //! stopping the game's clock: it is set again every second, so nothing has
 //! to be given back. Where something of the game moved its clock itself (a
 //! mission, sleeping), the game keeps its own for a while.
+//!
+//! Only a cutscene holds it back, and for ten seconds after. It used to wait
+//! ten seconds after anything that took the gameplay camera, the pause menu
+//! and the map among them: a player who met another with the menu open kept
+//! their own night for that long beside the other's morning (2026-12-19).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -34,14 +39,22 @@ const DRIFT: i32 = 20;
 /// How long the game keeps its own clock after it moved it itself.
 const YIELD: Duration = Duration::from_secs(600);
 
+/// After a cutscene the game keeps its own clock this long.
+const AFTER_SCENE: Duration = Duration::from_secs(10);
+/// What was set and what the game showed is noted this often.
+const SAY_EVERY: Duration = Duration::from_secs(30);
+
 struct State {
     following: bool,
+    /// When a cutscene was last running.
+    scene: Option<Instant>,
+    said: Option<Instant>,
     /// When we last set the clock, and to what (hour, minute).
     last_set: Option<(Instant, (u8, u8))>,
     yield_until: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { following: false, last_set: None, yield_until: None });
+static STATE: Mutex<State> = Mutex::new(State { following: false, scene: None, said: None, last_set: None, yield_until: None });
 
 /// The world whose weather to hold now, if story mode follows the server's:
 /// sets the clock itself. `None`: the game keeps its own hour and weather.
@@ -49,9 +62,11 @@ pub fn tick(m: &Mod, view: &View) -> Option<World> {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let w = view.world_now();
     let now = Instant::now();
+    if crate::scene::alone() {
+        s.scene = Some(now);
+    }
     let held = !ON.load(Ordering::Relaxed)
-        || crate::scene::alone()
-        || crate::scene::scene_age().is_some_and(|t| t < Duration::from_secs(10))
+        || after_scene(s.scene.map(|at| now.saturating_duration_since(at)))
         || s.yield_until.is_some_and(|t| now < t);
     let nearest = if held { None } else { nearest(m, view) };
     let follow = w.is_some() && follow_now(s.following, nearest);
@@ -74,6 +89,13 @@ pub fn tick(m: &Mod, view: &View) -> Option<World> {
         return None;
     }
     if s.last_set.is_none_or(|(at, _)| at.elapsed() >= SET_EVERY) {
+        // What the game shows before we set it again: off by more than a
+        // minute or two, our set did not take.
+        if s.said.is_none_or(|at| now.saturating_duration_since(at) >= SAY_EVERY) {
+            s.said = Some(now);
+            crate::stats::event(format!("ev=story_clock set={:02}:{:02} read={:?} nearest_m={:.0}",
+                w.hour, w.minute, world::clock(m), nearest.unwrap_or(-1.0)));
+        }
         world::set_clock(m, w.hour, w.minute, w.second);
         s.last_set = Some((now, (w.hour, w.minute)));
     }
@@ -90,6 +112,11 @@ fn nearest(m: &Mod, view: &View) -> Option<f32> {
             (dx * dx + dy * dy + dz * dz).sqrt()
         })
         .fold(None, |best: Option<f32>, d| Some(best.map_or(d, |b| b.min(d))))
+}
+
+/// Whether a cutscene runs or ended too recently: `ago` since it last ran.
+fn after_scene(ago: Option<Duration>) -> bool {
+    ago.is_some_and(|t| t < AFTER_SCENE)
 }
 
 fn follow_now(was: bool, nearest: Option<f32>) -> bool {
@@ -123,6 +150,14 @@ mod tests {
         assert!(follow_now(true, Some(300.0)), "keeps it until FAR");
         assert!(!follow_now(true, Some(450.0)));
         assert!(!follow_now(true, None), "no one near");
+    }
+
+    #[test]
+    fn only_a_cutscene_holds_the_clock_back() {
+        assert!(!after_scene(None), "no cutscene yet: a menu or the map holds nothing");
+        assert!(after_scene(Some(Duration::ZERO)), "running");
+        assert!(after_scene(Some(Duration::from_secs(9))));
+        assert!(!after_scene(Some(AFTER_SCENE)));
     }
 
     #[test]

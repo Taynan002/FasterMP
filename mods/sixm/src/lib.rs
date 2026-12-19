@@ -957,6 +957,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "ghosts" => Ok(npcs::set_ghosts(w.next() != Some("off"))),
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
         "storyworld" => Ok(npcs::set_story_world(w.next() != Some("off"))),
+        "storytraffic" => Ok(npcs::set_story_traffic(w.next() != Some("off"))),
         "storyclock" => Ok(story_clock::set(w.next() != Some("off"))),
         "pausemap" => Ok(live_pause::set_story_map(w.next() != Some("off"))),
         "storycars" => Ok(story_car_looks::set(w.next() != Some("off"))),
