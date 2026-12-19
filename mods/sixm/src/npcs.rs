@@ -127,22 +127,23 @@ fn traffic() -> bool {
     TRAFFIC.load(Ordering::Relaxed) && !IN_STORY.load(Ordering::Relaxed)
 }
 
-/// Story mode shares the people on the street too, so players at different
-/// points of their own stories still walk one crowd. Traffic stays each
-/// game's own there: story mode only ever keeps cars it can prove are a
-/// player's (`direct_car`), so a shared traffic car would be refused. Mission
-/// and script people stay each game's own as well (see [`ambient`]).
-/// Off by default: in story mode almost all of the street is a script's
-/// (population type 8 with the mission flag, the same as a mission's own
-/// people), so only a few people were shared while a follower still held back
-/// its own crowd. `storyworld` turns it on to try.
+/// Story mode with one street per area, to try (`storyworld`): the area's
+/// source shares the people on foot near other players, and a follower
+/// removes its own where the source's copies stand, as in free roam. Story
+/// mode's street is almost all a script's (population type 8 with the
+/// mission flag), so those count too, for the models of the game's crowd
+/// only (`street::walker`): a named character is never shared or removed.
+/// The mod can't tell a mission's own people of those models from the
+/// street's, so a mission near another player may lose someone it needs:
+/// off by default. Traffic stays each game's own: story mode only ever keeps
+/// cars it can prove are a player's (`direct_car`).
 static STORY_WORLD: AtomicBool = AtomicBool::new(false);
 /// Whether this game was in story mode at its last NPC tick.
 static IN_STORY: AtomicBool = AtomicBool::new(false);
 
 pub fn set_story_world(on: bool) -> String {
     STORY_WORLD.store(on, Ordering::Relaxed);
-    format!("story mode shares the people on the street: {on}")
+    format!("story mode shares one street of people per area: {on} (traffic stays your own; turn it off before a mission near another player)")
 }
 
 /// Whether this game shares and shows the street life now: in free roam, or
@@ -724,14 +725,13 @@ fn ambient(m: &Mod, g: Guid, player: Guid) -> bool {
         && world::exists(m, g)
         && (!is(m, n::IS_ENTITY_A_MISSION_ENTITY, g) || story_street_person(m, g))
         && !game::in_any_vehicle(m, g).unwrap_or(true)
-        && !made_by_a_script(m, g)
+        && (!made_by_a_script(m, g) || story_street_person(m, g))
 }
 
-/// Story mode marks most of its street people as mission entities (the
-/// first two-player test: 292 sightings left out as a mission's, none as a
-/// script's), though their population type is the crowd's. With the story
-/// world on, those count as street life. A script's own people (type 8,
-/// such as a mission's) and anyone whose type can't be read stay out.
+/// Story mode's street people are a script's: the mission flag and
+/// population type 8 (79 of 79 left out in a survey of one street). With
+/// the story world on, those count as street life with the crowd's own
+/// types. The player's type and anyone whose type can't be read stay out.
 fn story_street_person(m: &Mod, g: Guid) -> bool {
     let crowd = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
     let ok = story_street(IN_STORY.load(Ordering::Relaxed), STORY_WORLD.load(Ordering::Relaxed), crowd);
@@ -742,18 +742,20 @@ fn story_street_person(m: &Mod, g: Guid) -> bool {
 }
 
 fn story_street(in_story: bool, story_world: bool, population: Option<i32>) -> bool {
-    in_story && story_world && population.is_some_and(|t| t < 7)
+    in_story && story_world && population.is_some_and(|t| (0..7).contains(&t) || t == 8)
 }
 
 /// Story people let in by [`story_street_person`], counted each time seen.
 static STORY_TAKEN: AtomicU32 = AtomicU32::new(0);
 
 #[test]
-fn story_street_people_are_the_crowd_only() {
+fn story_street_people_are_the_crowd_and_scripts() {
     assert!(story_street(true, true, Some(4)));
     assert!(story_street(true, true, Some(6)));
     assert!(!story_street(true, true, Some(7)), "a player");
-    assert!(!story_street(true, true, Some(8)), "a script's, such as a mission's");
+    assert!(story_street(true, true, Some(8)), "a script's: story mode's street");
+    assert!(!story_street(true, true, Some(9)), "unknown stays out");
+    assert!(!story_street(true, true, Some(-1)));
     assert!(!story_street(true, true, None), "unread stays out");
     assert!(!story_street(false, true, Some(4)), "free roam keeps the old rule");
     assert!(!story_street(true, false, Some(4)), "storyworld off keeps the old rule");
@@ -1147,6 +1149,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         (s.vehicle_source, old_source, foot)
     });
     // Story mode follows another game's people, never its traffic.
+    let foot_source = traffic_source;
     let traffic_source = traffic_source.filter(|_| free);
     // With copies waiting for room, the gap they leave is not the game's to
     // fill: its own people would take that room.
@@ -1320,14 +1323,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let replicas = if together && clearing() {
         realized_population(m, view, now)
     } else { RealizedPopulation::default() };
-    let (expected, ready) = traffic_source.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
+    let (expected, ready) = foot_source.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
     let next = with(|s| Coverage::next(s.coverage.as_ref(), now, here, leader, expected, ready));
     let verified = source.filter(|(id, _)| chosen == Some(*id)
         && street::complete(&next, now, expected[FOOT], ready[FOOT])
         && crate::race::current_lock().is_none()
         && world::health(m, player).is_some_and(|hp| hp > 0));
     let new_lanes = [street::suppress(loading, next.foot(now), short), lanes[MOVING], lanes[PARKED]];
-    if new_lanes != lanes || old_source != traffic_source || (traffic_source.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
+    if new_lanes != lanes || old_source != foot_source || (foot_source.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
         with(|s| s.last_coverage_report = Some(now));
         let status = format!("ev=population_coverage foot_ready={} foot_expected={} moving_ready={} moving_expected={} parked_ready={} parked_expected={} suppress={:03b} street={}",
             ready[FOOT], expected[FOOT], ready[MOVING], expected[MOVING], ready[PARKED], expected[PARKED],
@@ -1368,6 +1371,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if puppets::pending_player_ped(g, model, c) {
             continue;
         }
+        // Story mode's one street is the crowd's models only: no named
+        // character, and no copy of another game's still on its way.
+        if !free && (!street::walker(model) || crate::ride::is_story_protagonist(model) || puppets::pending_ped_at(model, c)) {
+            continue;
+        }
         // Fill the limited first batch with people closest to a viewer.
         let rank = if local == Some(me) { street::priority(&players, me, c) } else { f32::INFINITY };
         candidates.push((rank, g, model, c));
@@ -1379,7 +1387,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if cleared < CLEAR_MOST && clearing() && (if local.is_none() { replaced() } else {
                 verified.is_some_and(|(id, at)| in_authoritative_vehicle_scope(here, at, c)
                     && (at.z - c.z).abs() < 6. && source_at(&players, &streets, c) == Some(id)
-                    && walkers.removable(&previous, m, id, g, model, now))
+                    && walkers.removable(&previous, m, id, g, model, now, !free))
             }) {
                 delete_ambient(m, g);
                 with(|s| s.cleared += 1);

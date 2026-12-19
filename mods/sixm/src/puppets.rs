@@ -1315,7 +1315,7 @@ fn player_spawn_preset(preset: Option<u32>, retry: bool) -> Option<u32> {
     // don't repeat the same creation-only selector; ordinary gear applies later.
     if retry { None } else { preset }
 }
-fn pending_ped_at(model:u64,at:Vector3)->bool{
+pub(crate) fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
     let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
         if m==model && since.elapsed()<=limit && ped_spawn_sites_overlap(there, at));
