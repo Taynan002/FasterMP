@@ -78,21 +78,27 @@ fn changes(was: &BTreeSet<u32>, now: &BTreeSet<u32>) -> (Vec<u32>, Vec<u32>) {
 }
 
 fn record(line: &str) {
+    keep("sixm-scripts", line);
+}
+
+/// Appends a dated line to `<name>.log` in the logs folder; past 4 MB the
+/// file becomes `<name>-prev.log`. A failure to write is not reported.
+pub(crate) fn keep(name: &str, line: &str) {
     let Some(dir) = crate::crash::logs() else { return };
     let Ok(at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
     let row = format!("utc={} {line}\n", at.as_secs());
-    let _ = append(&dir, &row);
+    let _ = append(&dir, name, &row);
 }
 
-fn append(dir: &std::path::Path, row: &str) -> std::io::Result<()> {
+fn append(dir: &std::path::Path, name: &str, row: &str) -> std::io::Result<()> {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     fs::create_dir_all(dir)?;
-    let path = dir.join("sixm-scripts.log");
+    let path = dir.join(format!("{name}.log"));
     if let Ok(meta) = fs::metadata(&path)
         && meta.len().saturating_add(row.len() as u64) > MAX_LOG
     {
-        fs::rename(&path, dir.join("sixm-scripts-prev.log"))?;
+        fs::rename(&path, dir.join(format!("{name}-prev.log")))?;
     }
     OpenOptions::new().create(true).append(true).open(path)?.write_all(row.as_bytes())
 }

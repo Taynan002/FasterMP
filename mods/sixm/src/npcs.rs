@@ -827,8 +827,30 @@ pub fn survey(m: &Mod) -> String {
             .map(|(t, k)| if t < 9 { format!("type {t}: {k}") } else { format!("unread: {k}") }).collect();
         if v.is_empty() { "none".to_owned() } else { v.join(", ") }
     };
+    // Cars within 120 m: what story mode's traffic is.
+    let (mut cars, mut car_flagged, mut empty, mut drivers, mut drivers_flagged) = (0u32, 0u32, 0u32, [0u32; 10], 0u32);
+    for car in crate::pool::vehicles().unwrap_or_default() {
+        if !game::coords(m, car).is_some_and(|c| c.distance(here) < 120.0) || puppets::is_puppet(car) {
+            continue;
+        }
+        cars += 1;
+        car_flagged += u32::from(is(m, n::IS_ENTITY_A_MISSION_ENTITY, car));
+        match world::ped_in_seat(m, car, -1) {
+            None => empty += 1,
+            Some(d) if d == player => {}
+            Some(d) => {
+                let t = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(d)).map(|r| r.int());
+                drivers[t.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < 9).unwrap_or(9)] += 1;
+                drivers_flagged += u32::from(is(m, n::IS_ENTITY_A_MISSION_ENTITY, d));
+            }
+        }
+    }
+    let traffic = format!(
+        "; cars within 120 m: {cars} ({car_flagged} with the mission flag, {empty} with no driver); their drivers: {} ({drivers_flagged} with the mission flag)",
+        list(&drivers)
+    );
     format!(
-        "survey ({}): {} people near; on foot with the mission flag: {}; on foot without it: {}; in vehicles: {riding}; the street sync would take {taken}",
+        "survey ({}): {} people near; on foot with the mission flag: {}; on foot without it: {}; in vehicles: {riding}; the street sync would take {taken}{traffic}",
         if crate::story::active(m) { "story mode" } else if crate::story::free(m) { "free roam" } else { "mode unknown" },
         seen.len().saturating_sub(1),
         list(&flagged),
