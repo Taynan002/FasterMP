@@ -168,7 +168,7 @@ pub fn received(me: Option<u32>, args: &[serde_json::Value]) {
     }
     let Some(line) = line.as_str() else { return };
     // The car they got out of: where it is, or that it is gone.
-    if line.starts_with("2;") || line.starts_with("3;") {
+    if line.starts_with("2;") || line.starts_with("3;") || line.starts_with("4;") {
         return crate::story_car_left::received(from, line);
     }
     let Some(looks) = decode(line) else { return };

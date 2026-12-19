@@ -155,6 +155,15 @@ pub fn set_story_traffic(on: bool) -> String {
     format!("story mode shares one moving traffic per area: {on} (parked cars stay your own; every player turns it on)")
 }
 
+/// Story mode: our traffic NPCs whose car another player took, by object.
+static TAKEN_FROM_US: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+/// Player `by` drives the car of our traffic object `object` in their game:
+/// ours goes at the next tick, so there is one car and not two.
+pub(crate) fn taken_from_us(by: u32, object: u32) {
+    TAKEN_FROM_US.lock().unwrap_or_else(|e| e.into_inner()).push((by, object));
+}
+
 pub(crate) fn in_story() -> bool {
     IN_STORY.load(Ordering::Relaxed)
 }
@@ -1276,6 +1285,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     with(|s| s.pending.retain(|_, (_, at, ..)| at.elapsed() < PENDING_WAIT));
 
     let start = with(|s| *s.start.get_or_insert(now));
+    for (by, id) in std::mem::take(&mut *TAKEN_FROM_US.lock().unwrap_or_else(|e| e.into_inner())) {
+        // Only in story mode, and only what is ours and in a car.
+        let Some(driver) = with(|s| s.mine.get(&id).map(|x| x.guid)).filter(|_| !free) else { continue };
+        let Some(car) = world::vehicle_of(m, driver) else { continue };
+        delete_ambient(m, driver);
+        delete_car(m, car);
+        if with(|s| s.mine.get_mut(&id).is_some_and(|mine| mine.ask_remove(now))) {
+            client.remove_object(id);
+        }
+        crate::stats::event(format!("ev=story_traffic phase=given object={id} to={by}"));
+    }
     let mine: Vec<_> = with(|s| s.mine.iter().map(|(id, x)| (*id, x.guid, x.last_sent, x.dead_since, x.remove_requested)).collect());
     let request_remove = |id| {
         if with(|s| s.mine.get_mut(&id).is_some_and(|mine| mine.ask_remove(now))) {

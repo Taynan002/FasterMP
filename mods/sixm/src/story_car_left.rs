@@ -54,6 +54,34 @@ enum Report {
     Gone { model: u64 },
 }
 
+/// Traffic copies whose car our player took, to tell the game they came
+/// from: (object, model).
+static TOOK: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+
+/// Our player drives the car of traffic object `object`, another game's.
+pub(crate) fn took(object: u32, model: u64) {
+    TOOK.lock().unwrap_or_else(PoisonError::into_inner).push((object, model));
+}
+
+/// The line that says so: kind 4, the model, the object in x's place.
+fn took_line(object: u32, model: u64) -> String {
+    format!("4;{model:016x};{object:08x};{:08x};{:08x};{:04x}", 0, 0, 0)
+}
+
+/// The object a kind 4 line names.
+fn took_object(line: &str) -> Option<u32> {
+    let mut fields = line.split(';');
+    if fields.next()? != "4" {
+        return None;
+    }
+    let ok = |f: &str, len: usize| f.len() == len && f.bytes().all(|b| b.is_ascii_hexdigit());
+    let (model, object) = (fields.next()?, fields.next()?);
+    if !ok(model, 16) || !ok(object, 8) || fields.count() != 3 {
+        return None;
+    }
+    u32::from_str_radix(object, 16).ok().filter(|&id| id != 0)
+}
+
 /// By player: their last report, and whether it was applied here.
 static SEEN: Mutex<Option<HashMap<u32, (Report, bool)>>> = Mutex::new(None);
 
@@ -78,6 +106,9 @@ pub fn tick(m: &Mod, client: &Client) {
     if !crate::story_car_looks::on() || !crate::story::active(m) {
         (s.car, s.looked, s.sent) = (None, None, None);
         return;
+    }
+    for (object, model) in std::mem::take(&mut *TOOK.lock().unwrap_or_else(PoisonError::into_inner)) {
+        client.emit(crate::story_car_looks::EVENT, vec![took_line(object, model).into()]);
     }
     let Some(me) = game::player_ped(m) else { return };
     if let Some(car) = world::vehicle_of(m, me).filter(|&car| world::ped_in_seat(m, car, -1) == Some(me)) {
@@ -162,6 +193,9 @@ fn decode(line: &str) -> Option<Report> {
 
 /// A `sixm:storycar` line of kind 2 or 3 from player `from`.
 pub fn received(from: u32, line: &str) {
+    if let Some(object) = took_object(line) {
+        return crate::npcs::taken_from_us(from, object);
+    }
     let Some(report) = decode(line) else { return };
     let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     seen.get_or_insert_with(HashMap::new).insert(from, (report, false));
@@ -209,6 +243,18 @@ mod tests {
         assert_eq!(decode(&encode(gone)), Some(gone));
         assert!(encode(at).len() >= 39 && encode(gone).len() >= 39, "the resource's shortest line");
         assert!(encode(at).bytes().all(|b| b.is_ascii_hexdigit() || b == b';'));
+    }
+
+    #[test]
+    fn a_taken_car_names_its_object() {
+        let line = took_line(383, 0x3d45_e1e6_9ec0_9232);
+        assert_eq!(took_object(&line), Some(383));
+        assert!(line.len() >= 39 && line.bytes().all(|b| b.is_ascii_hexdigit() || b == b';'), "passes the resource's check");
+        assert!(decode(&line).is_none(), "not a place report");
+        assert!(took_object(&line.replacen("4;", "2;", 1)).is_none());
+        assert!(took_object(&took_line(0, 9)).is_none(), "no object");
+        assert!(took_object(&format!("{line};0")).is_none());
+        assert!(took_object("4;zz").is_none());
     }
 
     #[test]
