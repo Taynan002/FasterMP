@@ -160,7 +160,7 @@ commands you don't understand.
 | `traffic` | none | The game's vehicles by distance (under 100 m, 100-250 m, beyond), how many are empty and moving, the drivers' population types, and ghost cars taken away. |
 | `ghosts` | `[off]` | Take away empty cars that keep moving near you (ghost cars); `off` stops it. On by default. |
 | `handover` | `[off]` | People your game drops while another player still sees them go on in that player's game; `off` removes them for everyone instead. On by default. |
-| `storyworld` | `[off]` | In story mode, share the people on the street with the other story players near you, so you walk one crowd. Traffic, parked cars and mission people stay your own. `off` keeps your whole street your own. On by default. |
+| `storyworld` | `[off]` | In story mode, share the people on the street with the other story players near you, so you walk one crowd. Traffic, parked cars and mission people stay your own. Off by default: almost all of story mode's street people belong to the game's scripts and are never shared, so it shares few. |
 | `survey` | | One look at the people around you, in any mode and alone: how many on foot carry the game's mission flag, by population type, and how many the street sync would share. For finding out what story mode's crowd is. |
 | `storyclock` | `[off]` | In story mode, take the server's hour and weather while another player is within about 200 m and you're not in a cutscene, so you see the same sky. If the game moves its own clock (a mission, sleeping), it keeps its own for ten minutes. `off` keeps your own hour and weather. On by default. |
 | `peds` | none | Inspect pedestrian handling. |

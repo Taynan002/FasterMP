@@ -132,7 +132,11 @@ fn traffic() -> bool {
 /// game's own there: story mode only ever keeps cars it can prove are a
 /// player's (`direct_car`), so a shared traffic car would be refused. Mission
 /// and script people stay each game's own as well (see [`ambient`]).
-static STORY_WORLD: AtomicBool = AtomicBool::new(true);
+/// Off by default: in story mode almost all of the street is a script's
+/// (population type 8 with the mission flag, the same as a mission's own
+/// people), so only a few people were shared while a follower still held back
+/// its own crowd. `storyworld` turns it on to try.
+static STORY_WORLD: AtomicBool = AtomicBool::new(false);
 /// Whether this game was in story mode at its last NPC tick.
 static IN_STORY: AtomicBool = AtomicBool::new(false);
 
