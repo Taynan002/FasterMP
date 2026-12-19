@@ -45,8 +45,11 @@ const KEPT: usize = 16;
 /// In the notes' page: the count of calls noted, the count of slots taken,
 /// then the last calls.
 const RING: usize = 0;
-/// The byte that says to refuse the menus' tokens.
+/// The byte that says whose tokens to refuse: 0 nobody's, 1 the pause menu's
+/// and the map's, 2 the map's only.
 const KEEP: usize = 0x800;
+const BOTH: u8 = 1;
+const MAP_ONLY: u8 = 2;
 /// A refused call's mark, in the top byte with the kind.
 const REFUSED_MARK: u64 = 1 << 63;
 
@@ -75,9 +78,31 @@ pub fn keeps_running(joined: bool, free: bool, switching: bool) -> bool {
     joined && free && !switching
 }
 
+/// Story mode online: the map alone doesn't stop the game (`pausemap`). A
+/// game stopped behind its map sends nothing, and after ten seconds the
+/// others take its player and car away. The pause menu still pauses.
+static STORY_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_story_map(on: bool) -> String {
+    STORY_MAP.store(on, Ordering::Relaxed);
+    format!("story mode online keeps running behind the map: {on} (the pause menu still pauses)")
+}
+
+/// Whose tokens to refuse now (`KEEP`).
+fn mode(joined: bool, free: bool, story: bool, switching: bool, story_map: bool) -> u8 {
+    if keeps_running(joined, free, switching) {
+        BOTH
+    } else if joined && story && !switching && story_map {
+        MAP_ONLY
+    } else {
+        0
+    }
+}
+
 /// The hook's code. Notes the caller with the token's kind (`cl`) in its
-/// top byte. Then, if the byte at `keep` is set and the caller is one of
-/// `refused`, marks the note and returns no token; otherwise runs the
+/// top byte. Then, if the byte at `keep` is set and the caller is the map
+/// (`refused[1]`), or the byte is 1 and the caller is the pause menu
+/// (`refused[0]`), marks the note and returns no token; otherwise runs the
 /// function's own first instructions and goes on into it at `back`. At a
 /// function's entry only `rcx` (the kind) is the caller's to keep, so
 /// `rax`, `rdx` and `r8` to `r11` are used freely.
@@ -98,14 +123,16 @@ fn token_stub(ring: usize, keep: usize, refused: [usize; 2], lock: usize, back: 
     s.extend_from_slice(&[0x41, 0x80, 0x3A, 0x00]); // cmp byte [r10], 0
     let to_go = jump_from(&mut s, 0x74); // je go
     s.extend_from_slice(&[0x4C, 0x8B, 0x0C, 0x24]); // mov r9, [rsp]
-    s.extend_from_slice(&[0x49, 0xBB]); // mov r11, refused[0]
-    imm(&mut s, refused[0]);
-    s.extend_from_slice(&[0x4D, 0x39, 0xD9]); // cmp r9, r11
-    let to_refuse = jump_from(&mut s, 0x74); // je refuse
-    s.extend_from_slice(&[0x49, 0xBB]); // mov r11, refused[1]
+    s.extend_from_slice(&[0x49, 0xBB]); // mov r11, refused[1]: the map
     imm(&mut s, refused[1]);
     s.extend_from_slice(&[0x4D, 0x39, 0xD9]); // cmp r9, r11
+    let to_refuse = jump_from(&mut s, 0x74); // je refuse
+    s.extend_from_slice(&[0x49, 0xBB]); // mov r11, refused[0]: the pause menu
+    imm(&mut s, refused[0]);
+    s.extend_from_slice(&[0x4D, 0x39, 0xD9]); // cmp r9, r11
     let to_go_too = jump_from(&mut s, 0x75); // jne go
+    s.extend_from_slice(&[0x41, 0x80, 0x3A, BOTH]); // cmp byte [r10], 1: the menu's too?
+    let to_go_as_well = jump_from(&mut s, 0x75); // jne go
     land(&mut s, to_refuse); // refuse:
     s.extend_from_slice(&[0x49, 0x0F, 0xBA, 0xE8, 0x3F]); // bts r8, 63: refused
     s.extend_from_slice(&[0x4C, 0x89, 0x44, 0xC2, 0x08]); // mov [rdx+rax*8+8], r8
@@ -114,6 +141,7 @@ fn token_stub(ring: usize, keep: usize, refused: [usize; 2], lock: usize, back: 
     s.push(0xC3); // ret
     land(&mut s, to_go); // go:
     land(&mut s, to_go_too);
+    land(&mut s, to_go_as_well);
     s.extend_from_slice(&[0x4C, 0x89, 0x44, 0xC2, 0x08]); // mov [rdx+rax*8+8], r8
     s.extend_from_slice(&[0xF0, 0xFF, 0x02]); // lock inc dword [rdx]: noted
     s.extend_from_slice(&[0x56, 0x57, 0x53]); // push rsi; push rdi; push rbx
@@ -232,8 +260,13 @@ pub fn stop() {
 
 /// Sets whether the hook refuses the menus' tokens.
 fn refuse(page: usize, on: bool) {
+    refuse_as(page, if on { BOTH } else { 0 });
+}
+
+/// Sets whose tokens the hook refuses (`KEEP`).
+fn refuse_as(page: usize, mode: u8) {
     // SAFETY: a byte of the hook's page, which stays; the hook only reads it.
-    unsafe { std::ptr::write_volatile((page + KEEP) as *mut u8, on as u8) };
+    unsafe { std::ptr::write_volatile((page + KEEP) as *mut u8, mode) };
 }
 
 /// The calls the hook has noted.
@@ -286,12 +319,13 @@ pub fn tick(m: &Mod) {
     if page == 0 {
         return;
     }
-    let keep = keeps_running(
+    refuse_as(page, mode(
         crate::net::joined(),
         crate::story::free(m),
+        crate::story::active(m),
         crate::modeswitch::busy(),
-    );
-    refuse(page, keep);
+        STORY_MAP.load(Ordering::Relaxed),
+    ));
     let count = noted(page);
     let logged = LOGGED.swap(count, Ordering::Relaxed);
     if count == logged {
@@ -343,11 +377,11 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
                     std::ptr::read_volatile((base + TOKENS) as *const [u32; 2]),
                     std::ptr::read_volatile((base + HELD) as *const u8),
                     std::ptr::read_volatile((base + PAUSED) as *const [u8; 2]),
-                    page != 0 && std::ptr::read_volatile((page + KEEP) as *const u8) != 0,
+                    if page == 0 { 0 } else { std::ptr::read_volatile((page + KEEP) as *const u8) },
                 )
             };
             format!(
-                "pause: {}; hook managed {}; refusal requested by this copy {keep}; tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
+                "pause: {}; hook managed {}; refusal requested by this copy {keep} (0 none, 1 menu and map, 2 map only); tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
                 crate::map_visibility::report(),
                 page != 0,
                 held[0],
@@ -382,6 +416,57 @@ mod tests {
         assert!(!keeps_running(false, true, false), "not joined");
         assert!(!keeps_running(true, false, false), "story or unknown");
         assert!(!keeps_running(true, true, true), "switching mode");
+    }
+
+    #[test]
+    fn story_mode_online_refuses_the_map_only() {
+        assert_eq!(mode(true, true, false, false, true), BOTH, "free roam");
+        assert_eq!(mode(true, true, false, false, false), BOTH, "pausemap is story mode's");
+        assert_eq!(mode(true, false, true, false, true), MAP_ONLY);
+        assert_eq!(mode(true, false, true, false, false), 0, "pausemap off");
+        assert_eq!(mode(false, false, true, false, true), 0, "not joined");
+        assert_eq!(mode(true, false, true, true, true), 0, "switching mode");
+        assert_eq!(mode(true, false, false, false, true), 0, "an unknown mode");
+    }
+
+    /// Runs the hook's code with the byte at 2: the map's token is refused,
+    /// the pause menu's and anyone else's are given.
+    #[test]
+    fn the_hook_refuses_the_map_alone_when_told_so() {
+        let rest = REST;
+        let mut ring = vec![0u64; 1 + KEPT];
+        let mut keep = 0u8;
+        let lock = 0x7000_0000usize;
+        // SAFETY: executable memory of our own for both pieces of code.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40);
+            assert!(!at.is_null());
+            let back = at as usize + 0x800;
+            std::ptr::copy_nonoverlapping(rest.as_ptr(), at.add(0x800), rest.len());
+            let build = |refused: [usize; 2], ring: &mut Vec<u64>, keep: &mut u8| {
+                let code = token_stub(ring.as_mut_ptr() as usize, keep as *mut u8 as usize, refused, lock, back);
+                assert!(code.len() < 0x800);
+                std::ptr::copy_nonoverlapping(code.as_ptr(), at, code.len());
+                std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(at)
+            };
+            let hook = build([1, 2], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), lock as u64 + 1);
+            let from = (ring[1] & 0x00FF_FFFF_FFFF_FFFF) as usize;
+            std::ptr::write_volatile(&mut keep, MAP_ONLY);
+            let hook = build([3, from], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), 0, "the map: no token");
+            let hook = build([from, 3], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), lock as u64 + 1, "the pause menu: a token");
+            let hook = build([3, 4], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), lock as u64 + 1, "another caller");
+            std::ptr::write_volatile(&mut keep, BOTH);
+            let hook = build([from, 3], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), 0, "the pause menu, with both refused");
+            std::ptr::write_volatile(&mut keep, 0);
+            let hook = build([3, from], &mut ring, &mut keep);
+            assert_eq!(take(hook, 1), lock as u64 + 1, "nobody refused");
+            assert_eq!(VirtualFree(at, 0, 0x8000), 1);
+        }
     }
 
     /// Every call goes through here, so all come from one place.
