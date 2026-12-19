@@ -2323,6 +2323,29 @@ fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool, exit: PedExit) {
 /// Takes a car away the same way: hidden and frozen now, deleted a little
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
+/// Story mode: whether a player's state says they ride as a passenger in the
+/// car our own player drives. They sit in a copy of it in their game, which
+/// names no shared object; the model and the place have to agree.
+fn rides_with_us(seat: i8, seat_parent: u32, state_flags: u16, same_model: bool, apart: Option<f32>) -> bool {
+    seat >= 0 && seat_parent == 0 && state_flags & flags::IN_VEHICLE != 0 && state_flags & flags::DRIVER == 0
+        && same_model && apart.is_some_and(|d| d < RIDE_KEPT)
+}
+
+#[test]
+fn only_a_passenger_of_our_model_near_us_rides_with_us() {
+    let rider = flags::IN_VEHICLE;
+    assert!(rides_with_us(0, 0, rider, true, Some(3.0)));
+    assert!(rides_with_us(2, 0, rider, true, Some(RIDE_KEPT - 1.0)));
+    assert!(!rides_with_us(-1, 0, rider | flags::DRIVER, true, Some(3.0)), "a driver has a car of their own");
+    assert!(!rides_with_us(0, 0, rider | flags::DRIVER, true, Some(3.0)));
+    assert!(!rides_with_us(0, 7, rider, true, Some(3.0)), "a named shared car is matched by its id");
+    assert!(!rides_with_us(0, 0, 0, true, Some(3.0)), "on foot");
+    assert!(!rides_with_us(0, 0, rider, false, Some(3.0)), "another model");
+    assert!(!rides_with_us(0, 0, rider, true, Some(RIDE_KEPT)), "too far");
+    assert!(!rides_with_us(0, 0, rider, true, None), "unread stays out");
+    assert!(!rides_with_us(0, 0, rider, true, Some(f32::NAN)));
+}
+
 pub(crate) fn story_car(m: &Mod, car: Guid) -> bool {
     let Some((_,model)) = crate::direct_car::receipt(car) else { return false };
     if world::existence(m,car) == Some(true) && world::model_of(m,car) == Some(model) {
@@ -3226,13 +3249,20 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             p.swung_at = None;
         }
         if !crate::story::free(m) {
-            hosts.retain(|h| story_car(m,h.vehicle));
+            // The car our player drives is the game's own, with no receipt.
+            // A player who got in as its passenger sits in it all the same:
+            // left out, they were taken away for as long as they rode.
+            let ours = game::player_ped(m)
+                .and_then(|me| world::vehicle_of(m, me).filter(|&car| world::ped_in_seat(m, car, -1) == Some(me)))
+                .filter(|&car| rides_with_us(s.seat, s.seat_parent, s.flags, world::model_of(m, car) == Some(s.vehicle),
+                    game::coords(m, car).map(|c| c.distance(v3(s.pos)))));
+            hosts.retain(|h| story_car(m,h.vehicle) || Some(h.vehicle) == ours);
             if p.vehicle.guid().is_some_and(|g| !crate::direct_car::for_slot(g,VehicleKey::Player(*id)) || !story_car(m,g)) { p.vehicle = Slot::None; }
-            if p.riding.is_some_and(|g| !story_car(m,g)) { p.riding = None; }
+            if p.riding.is_some_and(|g| Some(g) != ours && !story_car(m,g)) { p.riding = None; }
             if s.vehicle != 0 {
                 // A passenger needs an explicit host. Never substitute the local mission
                 // car. Poll a private driver ticket independently of the rider's body.
-                let has_host = s.seat_parent != 0 && hosts.iter().any(|h| h.shared
+                let has_host = ours.is_some() || s.seat_parent != 0 && hosts.iter().any(|h| h.shared
                     && h.model == s.vehicle && Some(h.vehicle) == crate::objects::seat_vehicle(s.seat_parent));
                 if !has_host && s.seat_parent == 0 && s.seat == -1
                     && s.flags & flags::DRIVER != 0 && s.flags & flags::IN_VEHICLE != 0 {
