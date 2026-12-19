@@ -444,7 +444,7 @@ fn snapshot_to_looks(model: u64, snap: &crate::paint_factory::ModCompSnapshot) -
 }
 
 /// `Some(true)` when every seat reads empty, `Some(false)` when one is taken.
-fn seats_empty(m: &Mod, car: Guid) -> Option<bool> {
+pub(crate) fn seats_empty(m: &Mod, car: Guid) -> Option<bool> {
     let count = m
         .call(
             n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS,

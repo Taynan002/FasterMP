@@ -83,6 +83,11 @@ static WALKERS: LazyLock<HashSet<u64>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Whether `model` is one of the game's crowd models.
+pub(super) fn walker(model: u64) -> bool {
+    WALKERS.contains(&model)
+}
+
 /// How long a newly assigned source may hold our own pedestrians back while
 /// its crowd loads. After that, only real coverage does: a source that sends
 /// poses but no usable people must not leave our street empty for good.
@@ -131,6 +136,9 @@ impl Scan {
 
     // Called only for unclaimed, on-foot ambient actors in the overlap.
     // A missing native result or a scan that skipped this actor breaks the chain.
+    // `script_people`: story mode, where the street's people are a script's
+    // (the mission flag, population type 8).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn removable(
         &mut self,
         previous: &Self,
@@ -139,16 +147,17 @@ impl Scan {
         ped: Guid,
         model: u64,
         now: Instant,
+        script_people: bool,
     ) -> bool {
         let flag = |n| m.call(n, &Args::new().guid(ped)).map(|r| r.bool());
         if !WALKERS.contains(&model)
             || crate::ride::is_story_protagonist(model)
             || flag(n::IS_ENTITY_ON_SCREEN) != Some(false)
             || flag(n::IS_PED_A_PLAYER) != Some(false)
-            || flag(n::IS_ENTITY_A_MISSION_ENTITY) != Some(false)
+            || (!script_people && flag(n::IS_ENTITY_A_MISSION_ENTITY) != Some(false))
             || !m
                 .call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(ped))
-                .is_some_and(|r| matches!(r.int(), 4 | 6))
+                .is_some_and(|r| matches!(r.int(), 4 | 6) || (script_people && r.int() == 8))
             || !world::health(m, ped).is_some_and(|hp| hp > 0)
             || !world::can_take_task(m, ped)
             || world::combat_read(m, ped) != Some(false)

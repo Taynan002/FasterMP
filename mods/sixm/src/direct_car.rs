@@ -132,8 +132,13 @@ fn the_title_is_full_at_its_last_few_cars() {
     assert!(near_full(97) && near_full(100) && near_full(130));
 }
 
-fn leaves_room(script_cars: Option<u32>) -> bool {
-    script_cars.is_none_or(|n| n < MOST_SCRIPT_CARS - KEPT_FOR_PLAYERS)
+/// Story mode keeps more places free: a mission makes cars of its own, and
+/// finding none left it could not go on.
+const KEPT_FOR_STORY: u32 = 50;
+
+fn leaves_room(script_cars: Option<u32>, story: bool) -> bool {
+    let kept = if story { KEPT_FOR_STORY } else { KEPT_FOR_PLAYERS };
+    script_cars.is_none_or(|n| n < MOST_SCRIPT_CARS - kept)
 }
 
 /// Whether a copy of a street or parked car may still be made. Read a few
@@ -143,14 +148,16 @@ pub(crate) fn room_for_street_cars() -> bool {
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     match *last {
         Some((at, room)) if at.elapsed() < Duration::from_millis(100) => room,
-        _ => { let room = leaves_room(script_cars()); *last = Some((Instant::now(), room)); room }
+        _ => { let room = leaves_room(script_cars(), crate::npcs::in_story()); *last = Some((Instant::now(), room)); room }
     }
 }
 
 #[test]
 fn street_cars_leave_places_for_players() {
-    assert!(leaves_room(None) && leaves_room(Some(79)));
-    assert!(!leaves_room(Some(80)) && !leaves_room(Some(100)));
+    assert!(leaves_room(None, false) && leaves_room(Some(79), false));
+    assert!(!leaves_room(Some(80), false) && !leaves_room(Some(100), false));
+    assert!(leaves_room(None, true) && leaves_room(Some(49), true));
+    assert!(!leaves_room(Some(50), true), "story mode: half stay free for the story");
 }
 
 /// Entries in the ring: far more than requests in flight.

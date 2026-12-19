@@ -77,6 +77,11 @@ pub fn event(line: String) {
         }
     }
     crate::recorder::note(format!("E {line}"));
+    // The flight record holds a few minutes. Kept longer, a session can be
+    // read afterwards; the regular counts would only fill the file.
+    if !matches!(line.split(' ').next(), Some("ev=pools" | "ev=vehicle_window" | "ev=pace")) {
+        crate::script_trace::keep("sixm-events", &line);
+    }
     let mut out = OUT.lock().unwrap_or_else(PoisonError::into_inner);
     if out.len() < 48 {
         out.push(line);

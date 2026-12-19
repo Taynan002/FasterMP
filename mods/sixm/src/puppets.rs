@@ -302,6 +302,140 @@ const RETASK: Duration = Duration::from_millis(1000);
 /// How near (m) a vehicle must be to the player's place for their puppet to
 /// get in, and how far it may drift once in (or when it is theirs).
 const RIDE_NEAR: f32 = 8.0;
+/// Story mode: the traffic copies whose car our player took. They are not
+/// made again for as long as their object lasts.
+static TAKEN_NPCS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Their drivers, pulled out of the car: taken away a little later.
+static TAKEN_DRIVERS: Mutex<Vec<(Guid, Instant)>> = Mutex::new(Vec::new());
+/// Our player getting into a car within this of them (m) is getting into it.
+const TAKE_REACH: f32 = 4.0;
+/// A driver our player pulled out stays this long, for the game to finish
+/// pulling them out.
+const TAKEN_DRIVER_STAYS: Duration = Duration::from_secs(8);
+
+/// Story mode: the car our player drives, and where they stand while
+/// getting into one.
+fn local_take(m: &Mod) -> (Option<Guid>, Option<Vector3>) {
+    use larp_mod_api::{Args, natives as n};
+    let Some(me) = game::player_ped(m) else { return (None, None) };
+    let drives = world::vehicle_of(m, me).filter(|&car| world::ped_in_seat(m, car, -1) == Some(me));
+    let boards = if drives.is_none() && m.call(n::IS_PED_GETTING_INTO_A_VEHICLE, &Args::new().guid(me)).is_some_and(|r| r.bool()) {
+        game::coords(m, me)
+    } else {
+        None
+    };
+    (drives, boards)
+}
+
+/// What a traffic copy does about our player and its car: nothing, stand
+/// still while they get in, or let the car go because they drive it.
+#[derive(Debug, PartialEq)]
+enum Taking { No, GettingIn, Taken }
+
+fn taking(car: Guid, drives: Option<Guid>, getting_in_at: Option<f32>) -> Taking {
+    if drives == Some(car) {
+        Taking::Taken
+    } else if getting_in_at.is_some_and(|d| d < TAKE_REACH) {
+        Taking::GettingIn
+    } else {
+        Taking::No
+    }
+}
+
+#[test]
+fn a_traffic_copy_gives_way_to_our_player() {
+    let (car, other) = (Guid { low: 1, high: 1 }, Guid { low: 2, high: 1 });
+    assert_eq!(taking(car, None, None), Taking::No);
+    assert_eq!(taking(car, Some(other), None), Taking::No, "they drive another car");
+    assert_eq!(taking(car, None, Some(2.0)), Taking::GettingIn);
+    assert_eq!(taking(car, None, Some(30.0)), Taking::No, "getting into a car far from this one");
+    assert_eq!(taking(car, None, Some(f32::NAN)), Taking::No);
+    assert_eq!(taking(car, Some(car), None), Taking::Taken);
+}
+
+/// Story mode: our player drives a traffic copy's car. The car is theirs
+/// from here (the game it came from is told, and takes its own away); its
+/// driver goes a little later; the copy is not made again.
+fn release_taken_copy(m: &Mod, id: u32, mut p: Puppet, model: u64) {
+    if let Some(g) = p.ped.guid() {
+        crate::outfit::retire_look(g);
+        TAKEN_DRIVERS.lock().unwrap_or_else(|e| e.into_inner()).push((g, Instant::now()));
+    }
+    if let Some(car) = p.vehicle.guid() {
+        crate::far_cars::forget(m, car);
+        p.lights.stop_horn_and_reset(m, car);
+        crate::drive::release(m, car, false);
+        crate::vehicle_lights::forget_vehicle(car);
+    }
+    TAKEN_NPCS.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+    crate::story_car_left::took(id, model);
+    crate::stats::event(format!("ev=story_traffic phase=taken object={id} model={model:016x}"));
+}
+
+/// Story mode: copies a player left that had to go while someone still sat
+/// in them (another player took the parked car). They go once they stand
+/// empty: retiring one sooner would take the car from under its rider.
+static LEFT_OCCUPIED: Mutex<Vec<Guid>> = Mutex::new(Vec::new());
+
+/// Retires the copy a player left, now or once nobody sits in it.
+fn retire_left_car(m: &Mod, car: Guid) {
+    if crate::vehicle_looks::seats_empty(m, car) == Some(true) {
+        retire_car(m, car);
+    } else {
+        crate::stats::event("ev=story_car_left phase=waits_for_rider".to_string());
+        LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()).push(car);
+    }
+}
+
+/// Each network tick: the left copies that waited for their rider.
+pub(crate) fn retire_left_cars(m: &Mod) {
+    static LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { return; }
+        *looked = Some(Instant::now());
+    }
+    let drivers = std::mem::take(&mut *TAKEN_DRIVERS.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut staying = Vec::new();
+    for (ped, since) in drivers {
+        if since.elapsed() < TAKEN_DRIVER_STAYS { staying.push((ped, since)); } else { retire(m, ped); }
+    }
+    TAKEN_DRIVERS.lock().unwrap_or_else(|e| e.into_inner()).extend(staying);
+    let waiting = std::mem::take(&mut *LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut kept = Vec::new();
+    let drives = if waiting.is_empty() { None } else { local_take(m).0 };
+    for car in waiting {
+        if left_copy_taken(car, drives) {
+            crate::drive::release(m, car, false);
+            crate::stats::event("ev=story_car_left phase=taken_waiting".to_string());
+            continue;
+        }
+        match (world::existence(m, car), crate::vehicle_looks::seats_empty(m, car)) {
+            (Some(false), _) => {}
+            (Some(true), Some(true)) => retire_car(m, car),
+            _ => kept.push(car),
+        }
+    }
+    LEFT_OCCUPIED.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+}
+
+/// Story mode: whether the copy `car` that a player left is the car our
+/// player drives now. A passenger of ours does not take it.
+fn left_copy_taken(car: Guid, drives: Option<Guid>) -> bool {
+    drives == Some(car)
+}
+
+#[test]
+fn a_left_copy_is_ours_only_while_our_player_drives_it() {
+    let (car, other) = (Guid { low: 1, high: 1 }, Guid { low: 2, high: 1 });
+    assert!(left_copy_taken(car, Some(car)));
+    assert!(!left_copy_taken(car, Some(other)), "they drive another car");
+    assert!(!left_copy_taken(car, None), "on foot, or riding as a passenger");
+}
+
+/// Story mode: a copy its driver left is used again when they drive the same
+/// model within this of it (m); further, it is another car.
+const PARKED_REUSE: f32 = 15.0;
 const RIDE_KEPT: f32 = 40.0;
 /// How long a puppet's ped that died here lies before a new one stands in.
 const REMADE_AFTER: Duration = Duration::from_secs(3);
@@ -1315,7 +1449,7 @@ fn player_spawn_preset(preset: Option<u32>, retry: bool) -> Option<u32> {
     // don't repeat the same creation-only selector; ordinary gear applies later.
     if retry { None } else { preset }
 }
-fn pending_ped_at(model:u64,at:Vector3)->bool{
+pub(crate) fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
     let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
         if m==model && since.elapsed()<=limit && ped_spawn_sites_overlap(there, at));
@@ -1328,6 +1462,15 @@ struct Puppet {
     bullet_block: Option<BulletBlock>,
     /// Whether this copy's moves went on (`crate::moves`).
     moves: crate::moves::CopyMoves,
+    /// Story mode: the fitting of the looks this player sent for their car.
+    story_looks: crate::vehicle_looks::PatrolLooks,
+    /// Story mode: the copy this player got out of, kept where it stands.
+    parked: Option<Guid>,
+    /// Story mode: our player took the copy this player left, and what
+    /// their game said of that car is still to be forgotten.
+    left_taken: bool,
+    /// Story mode: the looks its owner's game sent for a traffic copy's car.
+    npc_looks: Option<larp_net::VehicleLooks>,
     player_spawn: PlayerSpawnProof,
     npc_spawn: NpcSpawnProof,
     model_swap: model_swap::ModelSwapTracker,
@@ -1547,7 +1690,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { bullet_block: None, moves: Default::default(), move_refused_at: None, caught_since: None, fought_at: None, left_since: None, blow_at: None, felled: None, aim_kept: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, phone: None, phone_at: None, phone_checked: None, phone_remade: 0, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", wanted: None, asked: None, error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, shot_seen: None, shots: Vec::new(), died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, hit_visual: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, owner_grounded_now: false, handback: Handback::Idle, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, occupant_relation: None, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, glide: Glide::default(), held_on: None, window: Default::default() }
+        Puppet { bullet_block: None, moves: Default::default(), story_looks: Default::default(), parked: None, left_taken: false, npc_looks: None, move_refused_at: None, caught_since: None, fought_at: None, left_since: None, blow_at: None, felled: None, aim_kept: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, phone: None, phone_at: None, phone_checked: None, phone_remade: 0, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", wanted: None, asked: None, error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, shot_seen: None, shots: Vec::new(), died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, hit_visual: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, owner_grounded_now: false, handback: Handback::Idle, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, occupant_relation: None, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, glide: Glide::default(), held_on: None, window: Default::default() }
     }
 }
 
@@ -2259,7 +2402,8 @@ fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
     }
     if let Some(g) = p.vehicle.guid() && (crate::story::free(m) || story_car(m,g)) {
         p.lights.stop_horn_and_reset(m, g);
-        retire_car(m, g);
+        // The copy they had got out of may have a rider of ours by now.
+        if p.parked == Some(g) { retire_left_car(m, g); } else { retire_car(m, g); }
     }
 }
 
@@ -2323,6 +2467,29 @@ fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool, exit: PedExit) {
 /// Takes a car away the same way: hidden and frozen now, deleted a little
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
+/// Story mode: whether a player's state says they ride as a passenger in the
+/// car our own player drives. They sit in a copy of it in their game, which
+/// names no shared object; the model and the place have to agree.
+fn rides_with_us(seat: i8, seat_parent: u32, state_flags: u16, same_model: bool, apart: Option<f32>) -> bool {
+    seat >= 0 && seat_parent == 0 && state_flags & flags::IN_VEHICLE != 0 && state_flags & flags::DRIVER == 0
+        && same_model && apart.is_some_and(|d| d < RIDE_KEPT)
+}
+
+#[test]
+fn only_a_passenger_of_our_model_near_us_rides_with_us() {
+    let rider = flags::IN_VEHICLE;
+    assert!(rides_with_us(0, 0, rider, true, Some(3.0)));
+    assert!(rides_with_us(2, 0, rider, true, Some(RIDE_KEPT - 1.0)));
+    assert!(!rides_with_us(-1, 0, rider | flags::DRIVER, true, Some(3.0)), "a driver has a car of their own");
+    assert!(!rides_with_us(0, 0, rider | flags::DRIVER, true, Some(3.0)));
+    assert!(!rides_with_us(0, 7, rider, true, Some(3.0)), "a named shared car is matched by its id");
+    assert!(!rides_with_us(0, 0, 0, true, Some(3.0)), "on foot");
+    assert!(!rides_with_us(0, 0, rider, false, Some(3.0)), "another model");
+    assert!(!rides_with_us(0, 0, rider, true, Some(RIDE_KEPT)), "too far");
+    assert!(!rides_with_us(0, 0, rider, true, None), "unread stays out");
+    assert!(!rides_with_us(0, 0, rider, true, Some(f32::NAN)));
+}
+
 pub(crate) fn story_car(m: &Mod, car: Guid) -> bool {
     let Some((_,model)) = crate::direct_car::receipt(car) else { return false };
     if world::existence(m,car) == Some(true) && world::model_of(m,car) == Some(model) {
@@ -3226,13 +3393,20 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             p.swung_at = None;
         }
         if !crate::story::free(m) {
-            hosts.retain(|h| story_car(m,h.vehicle));
+            // The car our player drives is the game's own, with no receipt.
+            // A player who got in as its passenger sits in it all the same:
+            // left out, they were taken away for as long as they rode.
+            let ours = game::player_ped(m)
+                .and_then(|me| world::vehicle_of(m, me).filter(|&car| world::ped_in_seat(m, car, -1) == Some(me)))
+                .filter(|&car| rides_with_us(s.seat, s.seat_parent, s.flags, world::model_of(m, car) == Some(s.vehicle),
+                    game::coords(m, car).map(|c| c.distance(v3(s.pos)))));
+            hosts.retain(|h| story_car(m,h.vehicle) || Some(h.vehicle) == ours);
             if p.vehicle.guid().is_some_and(|g| !crate::direct_car::for_slot(g,VehicleKey::Player(*id)) || !story_car(m,g)) { p.vehicle = Slot::None; }
-            if p.riding.is_some_and(|g| !story_car(m,g)) { p.riding = None; }
+            if p.riding.is_some_and(|g| Some(g) != ours && !story_car(m,g)) { p.riding = None; }
             if s.vehicle != 0 {
                 // A passenger needs an explicit host. Never substitute the local mission
                 // car. Poll a private driver ticket independently of the rider's body.
-                let has_host = s.seat_parent != 0 && hosts.iter().any(|h| h.shared
+                let has_host = ours.is_some() || s.seat_parent != 0 && hosts.iter().any(|h| h.shared
                     && h.model == s.vehicle && Some(h.vehicle) == crate::objects::seat_vehicle(s.seat_parent));
                 if !has_host && s.seat_parent == 0 && s.seat == -1
                     && s.flags & flags::DRIVER != 0 && s.flags & flags::IN_VEHICLE != 0 {
@@ -3806,7 +3980,14 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             if world::model_valid(m, model) { let _ = world::load_model(m, model); }
         }
     }
+    // Story mode: our player may take a traffic copy's car.
+    let story = !crate::story::free(m);
+    let (local_drives, local_boards) = if story { local_take(m) } else { (None, None) };
+    if story {
+        TAKEN_NPCS.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| view.objects.contains_key(id));
+    }
     for (_, _, outer_new, id, o, history, _) in candidates {
+        if story && TAKEN_NPCS.lock().unwrap_or_else(|e| e.into_inner()).contains(id) { continue; }
         if outer_new {
             if outer_live >= OUTER_TRAFFIC_SLOTS { pop.outer(*id); continue; }
             outer_live += 1;
@@ -3816,6 +3997,22 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let Some(s) = sample_body(view, true, *id, history, now, ahead, 0.0) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        if story {
+            if let Some(looks) = o.looks.as_ref()
+                && p.npc_looks.as_ref().map(|l| l.version) != Some(looks.version)
+            {
+                p.npc_looks = Some(looks.clone());
+            }
+            if let Some(car) = p.vehicle.guid() {
+                let near = local_boards.and_then(|at| game::coords(m, car).map(|c| c.distance(at)));
+                match taking(car, local_drives, near) {
+                    Taking::Taken => { release_taken_copy(m, *id, p, s.vehicle); continue; }
+                    // Putting its driver back now would undo the game pulling them out.
+                    Taking::GettingIn => { p.doing = "our player is getting in"; puppets().by_object.insert(*id, p); continue; }
+                    Taking::No => {}
+                }
+            }
+        }
         let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Object(*id), history);
         // Observe the previous body before step can replace it. No seating or motion calls.
         if let Some(car) = p.vehicle.guid().filter(|_| s.vehicle != 0)
@@ -5062,6 +5259,22 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         } else {
             p.held_since = None;
         }
+        // Story mode: the copy they got out of is theirs again if it is the
+        // car they now drive (the model, and where it stands). Another car:
+        // the copy goes, and a new one is made.
+        if std::mem::take(&mut p.left_taken) {
+            // What they said of the car our player took is not about the
+            // one they drive now.
+            crate::story_car_left::forget(player);
+        }
+        if let Some(kept) = p.parked.take() {
+            crate::story_car_left::forget(player);
+            if p.vehicle.guid() == Some(kept) && game::coords(m, kept).is_none_or(|c| c.distance(target) > PARKED_REUSE) {
+                crate::stats::event(format!("ev=story_car_left phase=replaced model={:016x}", s.vehicle));
+                retire_left_car(m, kept);
+                p.vehicle = Slot::None;
+            }
+        }
         // Only the confirmed driver may create and steer a private replica.
         if p.vehicle.guid().is_none() {
             p.doors = 0;
@@ -5073,6 +5286,22 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             p.doing = "vehicle spawning";
             return;
         };
+        // Story mode: the owner's paint goes on while the new copy still
+        // stands empty; only then is its driver put in.
+        if player_replica && !crate::story::free(m) && crate::story_car_looks::fit(m, player, veh, s.vehicle, &mut p.story_looks) {
+            p.doing = "fitting the car's looks";
+            return;
+        }
+        // A traffic copy in story mode: the same, with the looks its owner's
+        // game set on the shared driver. Nothing else fitted them here.
+        if let EntityRef::Object(object) = &entity
+            && !crate::story::free(m)
+            && let Some(looks) = p.npc_looks.as_ref().filter(|l| l.model == s.vehicle)
+            && p.story_looks.prepare(m, *object, player, veh, s.vehicle, Some(looks))
+        {
+            p.doing = "fitting the car's looks";
+            return;
+        }
         // Off its seat, it is looked at four times as often: a rider thrown
         // off here waited a second or more while the bike went on empty.
         let every = if p.seat_fails.0 == Some(veh) && p.seat_fails.1 > 0 { Duration::from_millis(250) } else { Duration::from_secs(1) };
@@ -5105,12 +5334,49 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         world::set_coords(m, ped, target);
     }
     if let Some(veh) = p.vehicle.guid() {
-        // Out of the vehicle: the puppet steps out where the player is.
-        world::set_coords(m, ped, target);
-        p.lights.stop_horn_and_reset(m, veh);
-        retire_car(m, veh);
-        p.vehicle = Slot::None;
-        p.walk.reset(m, Some(ped));
+        if player_replica && !crate::story::free(m) && crate::story_car_looks::on() {
+            // Story mode: the car is nobody's shared object, so the copy is
+            // all the others have of it. It stays where its driver left it
+            // (`story_car_left`), and goes when their game says it is gone.
+            if p.parked != Some(veh) {
+                world::set_coords(m, ped, target);
+                p.lights.stop_horn_and_reset(m, veh);
+                p.walk.reset(m, Some(ped));
+                p.parked = Some(veh);
+                crate::stats::event("ev=story_car_left phase=kept".to_string());
+            }
+            if left_copy_taken(veh, local_take(m).0) {
+                // Our player drives the copy they left. It is ours from
+                // here: their game goes on saying where its own car stands
+                // (every 20 s) or that it is gone, and the copy went back
+                // there, or was taken away, the moment our player got out.
+                crate::far_cars::forget(m, veh);
+                p.lights.stop_horn_and_reset(m, veh);
+                crate::drive::release(m, veh, false);
+                crate::vehicle_lights::forget_vehicle(veh);
+                crate::story_car_left::forget(player);
+                crate::stats::event(format!("ev=story_car_left phase=taken from={player}"));
+                p.vehicle = Slot::None;
+                p.parked = None;
+                p.left_taken = true;
+            } else if let Some(model) = world::model_of(m, veh) {
+                // Standing empty, it can take looks that came too late.
+                let _ = crate::story_car_looks::fit(m, player, veh, model, &mut p.story_looks);
+                if crate::story_car_left::place(m, player, veh, model) {
+                    crate::stats::event("ev=story_car_left phase=gone".to_string());
+                    retire_left_car(m, veh);
+                    p.vehicle = Slot::None;
+                    p.parked = None;
+                }
+            }
+        } else {
+            // Out of the vehicle: the puppet steps out where the player is.
+            world::set_coords(m, ped, target);
+            p.lights.stop_horn_and_reset(m, veh);
+            retire_car(m, veh);
+            p.vehicle = Slot::None;
+            p.walk.reset(m, Some(ped));
+        }
     }
     // A move request isn't proof of exit. Wait for next tick's readback.
     if !on_foot {

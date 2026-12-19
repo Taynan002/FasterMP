@@ -24,6 +24,10 @@ mod own_models;
 
 mod anim;
 mod car_keys;
+mod story_car_left;
+mod story_car_looks;
+mod story_clock;
+mod script_trace;
 mod car_lights;
 mod entry_hook;
 mod game_home;
@@ -440,6 +444,7 @@ fn main(m: Mod, provider: *const ()) {
             ticker.log(&note);
         }
         story::tick(&ticker);
+        script_trace::tick(&ticker);
         protect_story(&ticker);
         #[cfg(windows)]
         own_models::tick(&ticker);
@@ -947,9 +952,16 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "slowtime" => slow_time::command(m),
         "crashcam" => crash_cam::command(m),
         "npcs" => Ok(npcs::report(net::view().as_deref())),
+        "survey" => Ok(npcs::survey(m)),
         "traffic" => Ok(npcs::traffic_report(m)),
         "ghosts" => Ok(npcs::set_ghosts(w.next() != Some("off"))),
         "handover" => Ok(npcs::set_handover(w.next() != Some("off"))),
+        "storyworld" => Ok(npcs::set_story_world(w.next() != Some("off"))),
+        "storytraffic" => Ok(npcs::set_story_traffic(w.next() != Some("off"))),
+        "storyclock" => Ok(story_clock::set(w.next() != Some("off"))),
+        "pausemap" => Ok(live_pause::set_story_map(w.next() != Some("off"))),
+        "storycars" => Ok(story_car_looks::set(w.next() != Some("off"))),
+        "mark" | "marca" => Ok(script_trace::mark(&w.collect::<Vec<_>>().join(" "))),
         "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
         "copprobe" => npcs::cop_probe(m, w.next()),

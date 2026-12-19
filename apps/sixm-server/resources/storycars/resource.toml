@@ -1,0 +1,6 @@
+# Story mode: passes the paint and parts of the car a player drives on to
+# everyone, so their copies of it look the same. Stop it (`stop storycars`)
+# and each game picks the paint of its copies itself, as before.
+description = "Story mode: the car you drive looks the same to everyone"
+version = "1.0"
+server_scripts = ["server.luau"]

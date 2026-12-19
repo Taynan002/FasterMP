@@ -91,6 +91,8 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("sprint/client.luau", include_str!("../resources/sprint/client.luau")),
     ("stats/resource.toml", include_str!("../resources/stats/resource.toml")),
     ("stats/server.luau", include_str!("../resources/stats/server.luau")),
+    ("storycars/resource.toml", include_str!("../resources/storycars/resource.toml")),
+    ("storycars/server.luau", include_str!("../resources/storycars/server.luau")),
     ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
     ("traffic/server.luau", include_str!("../resources/traffic/server.luau")),
     ("traffic-cleanup/resource.toml", include_str!("../resources/traffic-cleanup/resource.toml")),
