@@ -158,6 +158,36 @@ pub fn set_story_traffic(on: bool) -> String {
 /// Story mode: our traffic NPCs whose car another player took, by object.
 static TAKEN_FROM_US: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
+/// Why our shared people and cars stopped being shared, counted between
+/// reports: the game took the body away, no player near enough, dead too
+/// long, a passenger, sharing off. Then the cars newly shared. Copies of
+/// traffic lived under 2 s in a follower's game (96 of 168, 2026-12-19) and
+/// nothing said which of these ended them.
+static CHURN: Mutex<(Option<Instant>, [u32; 6])> = Mutex::new((None, [0; 6]));
+const CHURN_EVERY: Duration = Duration::from_secs(15);
+
+fn churn(why: usize) {
+    let mut c = CHURN.lock().unwrap_or_else(|e| e.into_inner());
+    c.1[why] = c.1[why].saturating_add(1);
+}
+
+/// The line of a report, or none when nothing was counted.
+fn churn_line(counts: [u32; 6], driving: usize) -> Option<String> {
+    let [culled, unwatched, dead, riding, quiet, shared] = counts;
+    (counts != [0; 6]).then(|| format!(
+        "ev=share_churn driving={driving} shared_cars={shared} culled={culled} unwatched={unwatched} dead={dead} riding={riding} quiet={quiet}"
+    ))
+}
+
+#[test]
+fn share_churn_is_reported_only_when_something_was_counted() {
+    assert_eq!(churn_line([0; 6], 12), None);
+    assert_eq!(
+        churn_line([3, 1, 0, 2, 0, 9], 12).as_deref(),
+        Some("ev=share_churn driving=12 shared_cars=9 culled=3 unwatched=1 dead=0 riding=2 quiet=0")
+    );
+}
+
 /// Player `by` drives the car of our traffic object `object` in their game:
 /// ours goes at the next tick, so there is one car and not two.
 pub(crate) fn taken_from_us(by: u32, object: u32) {
@@ -1309,6 +1339,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         match world::existence(m, g) {
             Some(false) => {
+                churn(0);
                 // Gone without us: our game culled it. Alive, someone who
                 // still sees it may keep it (the server decides).
                 if HANDOVER.load(Ordering::Relaxed) && dead_since.is_none()
@@ -1337,6 +1368,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         // Distance-based migration belongs to the server. Removing an NPC
         // earlier here would also remove it for an observer right beside it.
         if unwanted || stale || riding || quiet {
+            churn(if unwanted { 1 } else if stale { 2 } else if riding { 3 } else { 4 });
             request_remove(id);
             continue;
         }
@@ -1525,7 +1557,18 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         share(client, driver, model, c, world::heading(m, car).unwrap_or(0.0), now);
+        churn(5);
         new_moving += 1;
+    }
+    let report = {
+        let mut c = CHURN.lock().unwrap_or_else(|e| e.into_inner());
+        if c.0.is_some_and(|at| at.elapsed() < CHURN_EVERY) { None } else {
+            c.0 = Some(now);
+            Some(std::mem::take(&mut c.1))
+        }
+    };
+    if let Some(line) = report.and_then(|counts| churn_line(counts, with(|s| s.mine.values().filter(|x| x.driving).count()))) {
+        crate::stats::event(line);
     }
 }
 

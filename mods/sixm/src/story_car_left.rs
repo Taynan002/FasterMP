@@ -13,6 +13,11 @@
 //!
 //! Only the game the car is real in says where it is: a copy pushed in
 //! another game goes back at the next report. Each report is applied once.
+//!
+//! A copy another player drives is theirs from then on (`puppets`): the
+//! reports went on naming the place of the car that still stood in its
+//! owner's game, so the copy went back there, or was taken away, as soon as
+//! its new driver got out (2026-12-19).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
