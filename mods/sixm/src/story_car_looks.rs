@@ -128,7 +128,9 @@ fn decode(line: &str) -> Option<VehicleLooks> {
     if fields.next()? != "1" {
         return None;
     }
-    let hex = |field: Option<&str>, len: usize| field.filter(|f| f.len() == len && f.bytes().all(|b| b.is_ascii_hexdigit()));
+    fn hex(field: Option<&str>, len: usize) -> Option<&str> {
+        field.filter(|f| f.len() == len && f.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
     let model = u64::from_str_radix(hex(fields.next(), 16)?, 16).ok()?;
     let kit = u32::from_str_radix(hex(fields.next(), 8)?, 16).ok()?;
     let preset = u32::from_str_radix(hex(fields.next(), 8)?, 16).ok()?;
