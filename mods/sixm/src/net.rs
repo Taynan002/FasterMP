@@ -809,6 +809,7 @@ fn clear_replicas(m: &Mod) {
     objects::clear(m);
     crate::vehicle_looks::reset_session();
     crate::story_car_looks::reset();
+                crate::story_car_left::reset();
     crate::damage::clear();
     npcs::release_population(m);
     npcs::clear();
@@ -1320,6 +1321,7 @@ pub fn tick(m: &Mod) {
                 crate::outfit::reset();
                 crate::vehicle_looks::reset_session();
                 crate::story_car_looks::reset();
+                crate::story_car_left::reset();
                 crate::scene::reset();
                 crate::radio::reset();
                 crate::server_radio::reset();
@@ -1472,6 +1474,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Left(id) => {
                     crate::story_car_looks::left(*id);
+                    crate::story_car_left::forget(*id);
                     puppets::forget_swings(*id);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
                 }
@@ -1719,6 +1722,7 @@ pub fn tick(m: &Mod) {
         }
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
         crate::story_car_looks::tick(m, client);
+        crate::story_car_left::tick(m, client);
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
         crate::timed(m, "net/server_radio", || crate::server_radio::tick(m, client, &view));
         crate::timed(m, "net/sounds", || crate::stream_sounds::tick(m));

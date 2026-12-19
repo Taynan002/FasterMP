@@ -30,7 +30,11 @@ static ON: AtomicBool = AtomicBool::new(true);
 
 pub fn set(on: bool) -> String {
     ON.store(on, Ordering::Relaxed);
-    format!("story mode shares the looks of the car you drive: {on}")
+    format!("story mode shares the looks of the car you drive, and keeps the car a player got out of: {on}")
+}
+
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::Relaxed)
 }
 
 /// Between two reads of our car.
@@ -162,7 +166,12 @@ pub fn received(me: Option<u32>, args: &[serde_json::Value]) {
     if Some(from) == me {
         return;
     }
-    let Some(looks) = line.as_str().and_then(decode) else { return };
+    let Some(line) = line.as_str() else { return };
+    // The car they got out of: where it is, or that it is gone.
+    if line.starts_with("2;") || line.starts_with("3;") {
+        return crate::story_car_left::received(from, line);
+    }
+    let Some(looks) = decode(line) else { return };
     let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     let seen = seen.get_or_insert_with(HashMap::new);
     let version = next_version(seen.get(&from), &looks);

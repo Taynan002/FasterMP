@@ -24,6 +24,7 @@ mod own_models;
 
 mod anim;
 mod car_keys;
+mod story_car_left;
 mod story_car_looks;
 mod story_clock;
 mod script_trace;
