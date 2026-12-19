@@ -808,6 +808,7 @@ fn clear_replicas(m: &Mod) {
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::vehicle_looks::reset_session();
+    crate::story_car_looks::reset();
     crate::damage::clear();
     npcs::release_population(m);
     npcs::clear();
@@ -1318,6 +1319,7 @@ pub fn tick(m: &Mod) {
                 combat::reset();
                 crate::outfit::reset();
                 crate::vehicle_looks::reset_session();
+                crate::story_car_looks::reset();
                 crate::scene::reset();
                 crate::radio::reset();
                 crate::server_radio::reset();
@@ -1388,6 +1390,11 @@ pub fn tick(m: &Mod) {
                 crate::voice::set_radio_armed(false);
                 crate::voice::set_radio2_armed(false);
                 crate::server_radio::reset();
+            }
+            if let Event::Script { name, args } = &e
+                && name == crate::story_car_looks::EVENT
+            {
+                crate::story_car_looks::received(view_now.id, args);
             }
             // The server's own radio station: its name, or null when it went off the air.
             if let Event::Script { name, args } = &e
@@ -1460,9 +1467,11 @@ pub fn tick(m: &Mod) {
                 Event::Joined(p) => {
                     puppets::peer_rejoined(p.id);
                     crate::vehicle_looks::note_newcomer_joined();
+                    crate::story_car_looks::joined();
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
                 }
                 Event::Left(id) => {
+                    crate::story_car_looks::left(*id);
                     puppets::forget_swings(*id);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
                 }
@@ -1709,6 +1718,7 @@ pub fn tick(m: &Mod) {
             combat::hits_given(m, client, &hits);
         }
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
+        crate::story_car_looks::tick(m, client);
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
         crate::timed(m, "net/server_radio", || crate::server_radio::tick(m, client, &view));
         crate::timed(m, "net/sounds", || crate::stream_sounds::tick(m));

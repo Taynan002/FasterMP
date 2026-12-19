@@ -13,3 +13,5 @@ Race and sprint results are local server events (`race:finished` and `sprint:fin
 The [race resource](race/server.luau) runs car races: `/race new` to host, `/race join` to take part. The server owns the race and checks every checkpoint; see the [design](https://github.com/traidy2222/FasterMP/blob/main/docs/dev/races.md). Tracks saved with `/race save` go in its `store.json`; the ones that come with the server (the `gellhorn` race at Gellhorn Raceway) are in [races.luau](race/races.luau).
 
 The [bug resource](bug/server.luau) accepts `/bug <what happened>` once every 20 seconds per player, taking the first 300 bytes of text. It saves numbered reports in its own `store.json` with location when available, nearby context, a status initially set to `new` and identifying details. Keep the file private. Use `bugs` in the server console for the latest ten.
+
+The [storycars resource](storycars/server.luau) is for story mode: it passes the paint and parts of the car each player drives on to everyone, so their copies of it look the same. It only relays one checked line a player sends; each game checks the parts itself.
